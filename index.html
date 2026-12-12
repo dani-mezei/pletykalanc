@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pletykalánc</title>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+<style>
+  :root { --bg:#f6f3ee; --fg:#1d1b19; --muted:#6b655d; --accent:#c2410c; --card:#fff; --line:#e3ddd3; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--fg); line-height:1.45; }
+  main { max-width: 900px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  label { display:block; font-weight:600; margin: 10px 0 4px; }
+  input[type=number], input[type=text] { font: inherit; padding: 8px 10px; border:1px solid var(--line); border-radius: 8px; width: 100%; max-width: 480px; }
+  input[type=number] { max-width: 120px; }
+  .check { display:flex; gap:8px; align-items:center; font-weight:400; }
+  button { font: inherit; font-weight: 600; padding: 10px 16px; border-radius: 8px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); font-weight: 400; }
+  .qrwrap { display:flex; gap: 24px; align-items:center; flex-wrap: wrap; }
+  #qr svg { width: min(70vw, 420px); height: auto; display:block; }
+  .url { font-family: ui-monospace, monospace; word-break: break-all; font-size: .95rem; color: var(--muted); }
+  .big { font-size: 1.3rem; font-weight: 700; }
+  details summary { cursor: pointer; font-weight: 600; }
+  table { border-collapse: collapse; margin-top: 10px; }
+  td, th { border-bottom: 1px solid var(--line); padding: 4px 12px 4px 0; text-align: left; }
+  /* student */
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 10px; }
+  .grid button { font-size: 1.6rem; padding: 16px 0; background: var(--card); color: var(--fg); border: 2px solid var(--line); }
+  .letter { font-size: 6rem; font-weight: 800; line-height: 1; text-align:center; margin: 8px 0; }
+  .friends { font-size: 2rem; font-weight: 700; text-align:center; letter-spacing: .05em; }
+  .secret { background: #fff4e6; border: 2px solid var(--accent); border-radius: 12px; padding: 14px; margin: 16px 0; }
+  .rules li { margin-bottom: 6px; }
+  .small { font-size: .85rem; color: var(--muted); }
+  .linkbtn { background:none; border:0; color: var(--muted); text-decoration: underline; padding: 0; font-weight: 400; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+
+<script>
+"use strict";
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const DEFAULT_RUMOR = "Hallottad? Holnap elmarad az infódolgozat!";
+
+// ---------- deterministic graph from (seed, n, isolated) ----------
+function rng(seed) { // mulberry32
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function buildGame(seed, n, isolated) {
+  const r = rng(seed);
+  const pick = arr => arr[Math.floor(r() * arr.length)];
+  const adj = Array.from({ length: n }, () => new Set());
+  const add = (u, v) => { adj[u].add(v); adj[v].add(u); };
+  const deg = u => adj[u].size;
+
+  // node order shuffled so letters don't reveal structure
+  const order = [...Array(n).keys()];
+  for (let i = n - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+
+  const isoSize = isolated && n >= 9 ? 3 : 0;
+  const main = order.slice(0, n - isoSize), iso = order.slice(n - isoSize);
+
+  // random spanning tree, max degree 3 -> connected, reasonably deep
+  for (let i = 1; i < main.length; i++) {
+    const cands = main.slice(0, i).filter(u => deg(u) < 3);
+    add(main[i], pick(cands.length ? cands : main.slice(0, i)));
+  }
+  // one hub ("influencer"): +2 extra friends
+  const hub = pick(main);
+  for (let k = 0; k < 2; k++) {
+    const c = main.filter(u => u !== hub && !adj[hub].has(u));
+    if (c.length) add(hub, pick(c));
+  }
+  // a few extra edges between low-degree nodes (creates cycles -> "already had it")
+  const extra = Math.max(1, Math.round(main.length / 5));
+  for (let k = 0, tries = 0; k < extra && tries < 200; tries++) {
+    const u = pick(main), v = pick(main);
+    if (u !== v && !adj[u].has(v) && deg(u) < 3 && deg(v) < 3) { add(u, v); k++; }
+  }
+  // isolated group: triangle
+  if (isoSize) { add(iso[0], iso[1]); add(iso[1], iso[2]); add(iso[2], iso[0]); }
+
+  const start = pick(main.filter(u => u !== hub)); // secret source, not the hub
+  return { n, adj: adj.map(s => [...s].sort((a, b) => a - b)), start, hub, iso };
+}
+function bfsLevels(g) {
+  const lvl = Array(g.n).fill(null); lvl[g.start] = 0; const q = [g.start];
+  while (q.length) { const u = q.shift(); for (const v of g.adj[u]) if (lvl[v] === null) { lvl[v] = lvl[u] + 1; q.push(v); } }
+  return lvl;
+}
+const L = i => LETTERS[i];
+const esc = s => s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// ---------- params ----------
+function readHash() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  const s = parseInt(p.get("s"), 10), n = parseInt(p.get("n"), 10);
+  if (!Number.isFinite(s) || !Number.isFinite(n) || n < 3 || n > 26) return null;
+  return { s, n, iso: p.get("i") === "1", m: p.get("m") || DEFAULT_RUMOR };
+}
+function studentUrl(cfg) {
+  const p = new URLSearchParams({ s: cfg.s, n: cfg.n, i: cfg.iso ? 1 : 0, m: cfg.m });
+  return location.href.split("#")[0] + "#" + p.toString();
+}
+
+// ---------- teacher view ----------
+function teacher() {
+  const saved = JSON.parse(localStorage.getItem("pl-teacher") || "null");
+  const app = document.getElementById("app");
+  app.innerHTML = `
+    <h1>Pletykalánc – kártyaosztó</h1>
+    <p class="sub">Minden diák beolvassa a QR-kódot, kiválasztja a betűjét, és megkapja a titkos barátlistáját.</p>
+    <div class="panel">
+      <label for="n">Játékosok száma (3–26)</label>
+      <input id="n" type="number" min="3" max="26" value="${saved?.n ?? 12}">
+      <label class="check"><input id="iso" type="checkbox" ${saved?.iso ? "checked" : ""}> Legyen egy 3 fős elszigetelt csoport (nem kapja meg a pletykát; min. 9 játékos)</label>
+      <label for="m">A pletyka szövege</label>
+      <input id="m" type="text" value="${esc(saved?.m ?? DEFAULT_RUMOR)}">
+      <p><button id="gen">Új gráf generálása</button></p>
+    </div>
+    <div id="out"></div>`;
+  const render = cfg => {
+    localStorage.setItem("pl-teacher", JSON.stringify(cfg));
+    const url = studentUrl(cfg), g = buildGame(cfg.s, cfg.n, cfg.iso), lvl = bfsLevels(g);
+    let svg = "";
+    if (window.qrcode) { const qr = qrcode(0, "M"); qr.addData(url); qr.make(); svg = qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true }); }
+    const rows = g.adj.map((fs, u) => `<tr><td><b>${L(u)}</b></td><td>${fs.map(L).join(", ")}</td><td>${u === g.start ? "forrás" : lvl[u] === null ? "nem kapja meg" : lvl[u] + ". kör"}</td></tr>`).join("");
+    const edges = []; g.adj.forEach((fs, u) => fs.forEach(v => { if (u < v) edges.push(L(u) + "–" + L(v)); }));
+    document.getElementById("out").innerHTML = `
+      <div class="panel qrwrap">
+        <div id="qr">${svg || "<p>(A QR-kód nem töltődött be – használd a linket.)</p>"}</div>
+        <div><p class="big">${cfg.n} játékos: ${L(0)}–${L(cfg.n - 1)}</p>
+          <p>Mindenki a saját betűjét válassza (pl. névsor szerint).</p>
+          <p class="url">${esc(url)}</p></div>
+      </div>
+      <div class="panel"><details><summary>Megoldókulcs – ne vetítsd ki!</summary>
+        <p>Forrás: <b>${L(g.start)}</b> · Influencer (+2 extra barát): <b>${L(g.hub)}</b> · Élek száma: ${edges.length}</p>
+        <p class="url">${edges.join("  ")}</p>
+        <table><tr><th>Betű</th><th>Barátok</th><th>Mikor kapja meg</th></tr>${rows}</table>
+      </details></div>`;
+  };
+  document.getElementById("gen").onclick = () => {
+    const n = Math.min(26, Math.max(3, parseInt(document.getElementById("n").value, 10) || 12));
+    render({ s: Math.floor(Math.random() * 1e6), n, iso: document.getElementById("iso").checked, m: document.getElementById("m").value.trim() || DEFAULT_RUMOR });
+  };
+  if (saved) render(saved);
+}
+
+// ---------- student view ----------
+function student(cfg) {
+  const key = `pl-${cfg.s}-${cfg.n}-${cfg.iso ? 1 : 0}`;
+  const app = document.getElementById("app");
+  const chosen = localStorage.getItem(key);
+  if (chosen === null) {
+    app.innerHTML = `<h1>Pletykalánc</h1><p class="sub">Válaszd ki a betűdet (amit a tanár mondott):</p>
+      <div class="grid">${[...Array(cfg.n).keys()].map(i => `<button data-i="${i}">${L(i)}</button>`).join("")}</div>`;
+    app.querySelectorAll(".grid button").forEach(b => b.onclick = () => {
+      if (confirm(`Biztosan te vagy a(z) ${L(+b.dataset.i)}? Utána nem lehet könnyen váltani.`)) { localStorage.setItem(key, b.dataset.i); student(cfg); }
+    });
+    return;
+  }
+  const me = +chosen, g = buildGame(cfg.s, cfg.n, cfg.iso), fs = g.adj[me];
+  app.innerHTML = `
+    <div class="panel">
+      <p class="small" style="text-align:center;margin:0">A te betűd</p>
+      <div class="letter">${L(me)}</div>
+      <p class="small" style="text-align:center;margin:12px 0 4px">A barátaid (csak nekik írhatsz)</p>
+      <div class="friends">${fs.map(L).join(", ")}</div>
+    </div>
+    ${me === g.start ? `<div class="secret"><b>🤫 Te indítod a pletykát! Ne áruld el senkinek.</b>
+      <p>Az <b>1. körben</b> küldd el privát üzenetben az összes barátodnak ezt:</p>
+      <p class="big">„${esc(cfg.m)}”</p>
+      <p class="small">Te nem írsz a csoportba – a többiek a naplóból próbálják kitalálni, ki volt a forrás.</p></div>` : ""}
+    <div class="panel"><b>Szabályok</b>
+      <ol class="rules">
+        <li>A tanár hirdeti a köröket: 1. kör, 2. kör, …</li>
+        <li>Ha a <b>k. körben</b> megkaptad a pletykát, írd be a közös csoportba: <b>„Kör k – megkaptam X-től”</b>.</li>
+        <li>A <b>következő körben</b> küldd tovább privát üzenetben az <b>összes</b> barátodnak – csak nekik, és csak egyszer.</li>
+        <li>Ha már megvolt a pletyka, a további üzeneteket figyelmen kívül hagyod.</li>
+        <li>A barátlistádat ne mutasd meg senkinek!</li>
+      </ol>
+    </div>
+    <p style="text-align:center"><button class="linkbtn" id="reset">Rossz betűt választottam</button></p>`;
+  document.getElementById("reset").onclick = () => { if (confirm("Biztosan másik betűt választasz?")) { localStorage.removeItem(key); student(cfg); } };
+}
+
+function route() { const cfg = readHash(); cfg ? student(cfg) : teacher(); }
+window.addEventListener("hashchange", route);
+route();
+</script>
+</body>
+</html>
